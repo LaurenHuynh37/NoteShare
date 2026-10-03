@@ -1,0 +1,218 @@
+"""The service layer: what NoteShare actually does, minus HTTP and minus Supabase.
+
+Every function here takes the `actor` (the logged-in user) FIRST and asks
+permissions.py whether they're allowed before touching anything. Putting
+the check inside the function -- rather than trusting each route to
+remember it -- is what makes a forgotten permission check hard to write.
+
+The database is never imported. Each function is handed a `repo` object,
+so tests pass in tests/fake_repository.py and app.py passes in the real
+Supabase one.
+
+Errors are plain exceptions with no idea what HTTP is; app.py maps them to
+status codes, the same split Wordle uses between game.py and app.py.
+
+The rule for which error a caller gets, applied to every single-note
+function below:
+
+    can't VIEW the note (or it doesn't exist)  ->  NotFound
+    can view it, but isn't allowed to change it  ->  PermissionDenied
+
+The first case deliberately looks identical whether the note is missing or
+merely hidden. If a hidden note produced "forbidden" and a missing one
+produced "not found", anyone could tell which ids are real. PermissionDenied
+is only safe to reveal once the actor has already been allowed to see the note.
+"""
+
+from urllib.parse import urlparse
+
+from permissions import canEdit, canView
+
+MAX_TITLE_LENGTH = 200
+MAX_BODY_LENGTH = 10000
+MAX_URL_LENGTH = 2000
+
+# The only fields a client may set. Anything else -- ownerId above all --
+# is rejected rather than quietly ignored, so a bad request is loud.
+EDITABLE_FIELDS = {"title", "body", "url", "isPublic"}
+
+
+class NoteError(Exception):
+    """Base class for errors app.py knows how to turn into an HTTP response."""
+
+
+class NotFound(NoteError):
+    """The note doesn't exist, or the actor isn't allowed to know that it does."""
+
+
+class PermissionDenied(NoteError):
+    """The actor can see this, but isn't allowed to do that."""
+
+
+class BadRequest(NoteError):
+    """The request's input wasn't valid."""
+
+
+# ---------- validation ----------
+
+
+def isValidHttpUrl(url):
+    """A stored URL ends up as a clickable link in someone's browser, so only
+    http and https are allowed. A `javascript:` URL would otherwise run script
+    the moment a front end renders it as an <a href>."""
+    parts = urlparse(url)
+    return parts.scheme in ("http", "https") and bool(parts.netloc)
+
+
+def cleanFields(fields, requireTitle):
+    """Validate the client's fields and return a cleaned copy.
+
+    Only the keys the client actually sent come back, so updateNote can
+    change one field without touching the rest. createNote fills in the
+    defaults itself.
+    """
+    if not isinstance(fields, dict):
+        raise BadRequest("Request body must be a JSON object.")
+
+    unknown = sorted(set(fields) - EDITABLE_FIELDS)
+    if unknown:
+        raise BadRequest(f"Can't set: {', '.join(unknown)}.")
+
+    cleaned = {}
+
+    if "title" in fields or requireTitle:
+        title = fields.get("title")
+        if not isinstance(title, str) or not title.strip():
+            raise BadRequest("title is required.")
+        if len(title.strip()) > MAX_TITLE_LENGTH:
+            raise BadRequest(f"title must be {MAX_TITLE_LENGTH} characters or fewer.")
+        cleaned["title"] = title.strip()
+
+    if "body" in fields:
+        body = fields["body"]
+        if not isinstance(body, str):
+            raise BadRequest("body must be a string.")
+        if len(body) > MAX_BODY_LENGTH:
+            raise BadRequest(f"body must be {MAX_BODY_LENGTH} characters or fewer.")
+        cleaned["body"] = body
+
+    if "url" in fields:
+        url = fields["url"]
+        if url is not None:
+            if not isinstance(url, str) or len(url) > MAX_URL_LENGTH or not isValidHttpUrl(url):
+                raise BadRequest("url must be a valid http or https address.")
+        cleaned["url"] = url
+
+    if "isPublic" in fields:
+        # isinstance, not truthiness: the string "false" is truthy and would
+        # otherwise publish the note.
+        if not isinstance(fields["isPublic"], bool):
+            raise BadRequest("isPublic must be true or false.")
+        cleaned["isPublic"] = fields["isPublic"]
+
+    return cleaned
+
+
+# ---------- permission helpers ----------
+
+
+def loadViewableNote(actor, noteId, repo):
+    """Return the note, or raise NotFound if it's missing OR hidden from actor."""
+    note = repo.getNote(noteId)
+    if note is None or not canView(actor, note, repo.getShares(noteId)):
+        raise NotFound("Note not found.")
+    return note
+
+
+def loadEditableNote(actor, noteId, repo):
+    """Like loadViewableNote, but the actor must also be allowed to change it.
+
+    The order matters: hide first, deny second. See the module docstring."""
+    note = loadViewableNote(actor, noteId, repo)
+    if not canEdit(actor, note):
+        raise PermissionDenied("Only the owner can do that.")
+    return note
+
+
+# ---------- notes ----------
+
+
+def createNote(actor, fields, repo):
+    cleaned = cleanFields(fields, requireTitle=True)
+    # The owner is always the logged-in actor -- never something the client sent.
+    newNote = {"body": "", "url": None, "isPublic": False, **cleaned}
+    return repo.createNote(actor["id"], newNote)
+
+
+def getNote(actor, noteId, repo):
+    return loadViewableNote(actor, noteId, repo)
+
+
+def listNotes(actor, repo):
+    """Every note this actor may see. Filters, never raises: a list request
+    isn't asking about one particular note, so there is nothing to deny.
+
+    Note this loads every note and filters in Python, so canView stays the
+    single source of truth. That's fine for a learning project; a large
+    deployment would push the same rule into a SQL query instead.
+    """
+    sharedNoteIds = repo.getSharedNoteIds(actor["id"])
+    visible = []
+    for note in repo.listAllNotes():
+        sharedUserIds = [actor["id"]] if note["id"] in sharedNoteIds else []
+        if canView(actor, note, sharedUserIds):
+            visible.append(note)
+    return visible
+
+
+def updateNote(actor, noteId, fields, repo):
+    loadEditableNote(actor, noteId, repo)
+    cleaned = cleanFields(fields, requireTitle=False)
+    if not cleaned:
+        raise BadRequest("Nothing to update.")
+    return repo.updateNote(noteId, cleaned)
+
+
+def deleteNote(actor, noteId, repo):
+    loadEditableNote(actor, noteId, repo)
+    repo.deleteNote(noteId)
+
+
+# ---------- sharing ----------
+
+
+def shareNote(actor, noteId, email, repo):
+    """Grant another user view access, addressed by their email."""
+    note = loadEditableNote(actor, noteId, repo)
+
+    if not isinstance(email, str) or not email.strip():
+        raise BadRequest("email is required.")
+
+    # Tradeoff worth knowing: answering "no user with that email" tells the
+    # owner whether an address is registered. Only a logged-in owner can ask,
+    # and a share that silently did nothing would be a confusing experience,
+    # so this is a deliberate choice rather than an oversight.
+    profile = repo.getProfileByEmail(email.strip().lower())
+    if profile is None:
+        raise BadRequest("No user with that email.")
+    if profile["id"] == note["ownerId"]:
+        raise BadRequest("You already own this note.")
+
+    repo.addShare(noteId, profile["id"])
+    return {"noteId": noteId, "userId": profile["id"], "email": profile["email"]}
+
+
+def unshareNote(actor, noteId, userId, repo):
+    """Revoke a user's view access. Harmless if they never had it."""
+    loadEditableNote(actor, noteId, repo)
+    repo.removeShare(noteId, userId)
+
+
+# ---------- super-admin ----------
+
+
+def listAllNotes(actor, repo):
+    """Every note in the system. Super-admin only."""
+    if actor["role"] != "superAdmin":
+        raise PermissionDenied("Only a super-admin can list every note.")
+    return repo.listAllNotes()
