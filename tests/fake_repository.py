@@ -48,6 +48,10 @@ class FakeRepository:
         profile = self.profiles.get(userId)
         return dict(profile) if profile else None
 
+    def getProfilesByIds(self, userIds):
+        """The profiles for these user ids (any that don't exist are skipped)."""
+        return [dict(self.profiles[userId]) for userId in userIds if userId in self.profiles]
+
     def getProfileByEmail(self, email):
         for profile in self.profiles.values():
             if profile["email"] == email:

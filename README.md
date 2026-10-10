@@ -80,8 +80,8 @@ server -- never commit it, never send it to a browser.
 
 Open your Supabase project, go to **SQL Editor**, paste in all of
 `schema.sql`, and run it. It creates `profiles`, `notes` and `note_shares`, a
-trigger that makes a `profiles` row whenever someone signs up, and switches
-Row Level Security on.
+trigger that makes a `profiles` row whenever someone signs up, switches Row
+Level Security on, and adds the security policies (see below).
 
 ### Make the first super-admin
 
@@ -102,6 +102,51 @@ The tests need no network and no `.env`: `tests/fake_repository.py` is an
 in-memory stand-in for the database, and `tests/test_repository.py` fails if
 it ever stops matching the real `repository.py`.
 
+The tests in `tests/test_rls_live.py` are skipped by default, because they
+check the database's own security policies and so need the real thing. To run
+them (needs the three keys in `.env`; they create four throwaway users and
+delete them afterwards):
+
+```
+NOTESHARE_LIVE_TESTS=1 pytest tests/test_rls_live.py
+```
+
+## Two layers of security
+
+The rules for who may see or change a note are enforced twice:
+
+1. **In Python** (`permissions.py`, applied by `notes.py`): every request that
+   goes through this Flask backend.
+2. **In the database** (Row Level Security policies in `schema.sql`): anything
+   that reaches Supabase directly with the public anon key plus a user's
+   login, such as a future front end that skips this backend.
+
+The backend uses the service key, which bypasses RLS, so layer 1 is what
+protects the API. Layer 2 means a bug or shortcut in a front end can't expose
+notes, because the database refuses regardless.
+
+| Rule in `permissions.py` | Policy in `schema.sql` |
+|---|---|
+| `canView`: super-admin, owner, public, or shared | `notes: read what you may view` |
+| `canEdit`: owner only | `notes: owner updates`, `notes: owner deletes` |
+| Notes belong to whoever created them | `notes: create as yourself` (and `WITH CHECK` on update blocks changing the owner) |
+| Only the owner shares and revokes | `note_shares: owner shares`, `note_shares: owner revokes` |
+| You see shares you're in or on your notes | `note_shares: read yours or those on your notes` |
+| Roles are never user-editable | `profiles` has read policies only, no update policy |
+
+Two details worth knowing:
+
+- **The `private` schema.** A `notes` policy has to look in `note_shares` and
+  a `note_shares` policy has to look in `notes`; written directly, each lookup
+  triggers the other's policy and Postgres stops with "infinite recursion".
+  Small `security definer` helper functions in a `private` schema do the
+  lookups without applying RLS. They live in `private` because anything in
+  `public` is callable over the API.
+- **Blocked reads and writes are quiet.** A `SELECT`, `UPDATE` or `DELETE`
+  that RLS blocks doesn't raise an error, it just affects zero rows. Only a
+  blocked `INSERT` raises. `tests/test_schema.py` (offline) catches the easy
+  mistakes, like a table with no policy or a policy open to the anon key.
+
 ## Run the API
 
 ```
@@ -118,6 +163,7 @@ Supabase Auth returns when a user logs in.
 | GET | `/notes/<id>` | anyone who can see it | one note -- the permalink |
 | PATCH | `/notes/<id>` | owner | update |
 | DELETE | `/notes/<id>` | owner | delete (`204`) |
+| GET | `/notes/<id>/shares` | owner, super-admin | who it's shared with: `{"shares": [{"userId", "email"}]}`, sorted by email |
 | POST | `/notes/<id>/shares` | owner | share with `{"email": "..."}` (`201`) |
 | DELETE | `/notes/<id>/shares/<userId>` | owner | revoke access (`204`) |
 | GET | `/admin/notes` | super-admin | every note |
@@ -153,11 +199,5 @@ with codes `UNAUTHORIZED` (401), `BAD_REQUEST` (400), `PERMISSION_DENIED`
 
 ## Not built yet
 
-- **Row Level Security policies.** RLS is switched on with *no* policies, so
-  browsers (anon and logged-in-user keys) can read and write nothing
-  directly -- only this backend can. Policies mirroring `canView` / `canEdit`
-  are only needed if a future front end should talk to Supabase directly.
-- **Listing who a note is shared with.** You can share and revoke, but there
-  is no `GET /notes/<id>/shares` yet, so a front end can't display the list.
 - **Sign-up and login endpoints.** The front end will use Supabase Auth
   directly for those.

@@ -26,7 +26,7 @@ is only safe to reveal once the actor has already been allowed to see the note.
 
 from urllib.parse import urlparse
 
-from permissions import canEdit, canView
+from permissions import canEdit, canView, canViewShares
 
 MAX_TITLE_LENGTH = 200
 MAX_BODY_LENGTH = 10000
@@ -200,6 +200,23 @@ def shareNote(actor, noteId, email, repo):
 
     repo.addShare(noteId, profile["id"])
     return {"noteId": noteId, "userId": profile["id"], "email": profile["email"]}
+
+
+def listShares(actor, noteId, repo):
+    """Who a note is shared with, as [{"userId", "email"}, ...] sorted by email.
+
+    Same two-step as every other single-note function: a note you can't see is
+    NotFound, and one you can see but aren't allowed the guest list for
+    (canViewShares) is PermissionDenied. Only the id and email are returned --
+    a recipient's role stays private.
+    """
+    note = loadViewableNote(actor, noteId, repo)
+    if not canViewShares(actor, note):
+        raise PermissionDenied("Only the owner can see who this note is shared with.")
+
+    profiles = repo.getProfilesByIds(repo.getShares(noteId))
+    shares = [{"userId": profile["id"], "email": profile["email"]} for profile in profiles]
+    return sorted(shares, key=lambda share: share["email"])
 
 
 def unshareNote(actor, noteId, userId, repo):

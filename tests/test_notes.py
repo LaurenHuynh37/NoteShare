@@ -415,3 +415,89 @@ def test_regular_user_cannot_list_every_note():
     repo = makeRepo()
     with pytest.raises(notes.PermissionDenied):
         notes.listAllNotes(makeActor(repo, "alice"), repo)
+
+
+# ---------- listShares ----------
+
+
+def shareWith(repo, noteId, *names):
+    for name in names:
+        notes.shareNote(makeActor(repo, "alice"), noteId, f"{name}@example.com", repo)
+
+
+def test_owner_can_list_who_a_note_is_shared_with():
+    repo = makeRepo()
+    note = makeAliceNote(repo)
+    shareWith(repo, note["id"], "bob", "carol")
+    assert notes.listShares(makeActor(repo, "alice"), note["id"], repo) == [
+        {"userId": "bob", "email": "bob@example.com"},
+        {"userId": "carol", "email": "carol@example.com"},
+    ]
+
+
+def test_list_shares_is_empty_for_a_note_that_was_never_shared():
+    repo = makeRepo()
+    note = makeAliceNote(repo)
+    assert notes.listShares(makeActor(repo, "alice"), note["id"], repo) == []
+
+
+def test_list_shares_drops_a_user_after_their_access_is_revoked():
+    repo = makeRepo()
+    note = makeAliceNote(repo)
+    shareWith(repo, note["id"], "bob", "carol")
+    notes.unshareNote(makeActor(repo, "alice"), note["id"], "bob", repo)
+    result = notes.listShares(makeActor(repo, "alice"), note["id"], repo)
+    assert [share["userId"] for share in result] == ["carol"]
+
+
+def test_list_shares_is_sorted_by_email_whatever_order_people_were_added():
+    repo = makeRepo()
+    note = makeAliceNote(repo)
+    shareWith(repo, note["id"], "carol", "bob")
+    result = notes.listShares(makeActor(repo, "alice"), note["id"], repo)
+    assert [share["email"] for share in result] == ["bob@example.com", "carol@example.com"]
+
+
+def test_list_shares_exposes_only_the_user_id_and_email():
+    # Dave is a super-admin; his role must not leak into someone else's guest list.
+    repo = makeRepo()
+    note = makeAliceNote(repo)
+    shareWith(repo, note["id"], "dave")
+    result = notes.listShares(makeActor(repo, "alice"), note["id"], repo)
+    assert set(result[0]) == {"userId", "email"}
+
+
+def test_shared_user_cannot_list_the_shares():
+    repo = makeRepo()
+    note = makeAliceNote(repo)
+    shareWith(repo, note["id"], "bob")
+    with pytest.raises(notes.PermissionDenied):
+        notes.listShares(makeActor(repo, "bob"), note["id"], repo)
+
+
+def test_stranger_listing_the_shares_of_a_private_note_gets_not_found():
+    repo = makeRepo()
+    note = makeAliceNote(repo)
+    with pytest.raises(notes.NotFound):
+        notes.listShares(makeActor(repo, "carol"), note["id"], repo)
+
+
+def test_stranger_listing_the_shares_of_a_public_note_is_denied_not_hidden():
+    repo = makeRepo()
+    note = makeAliceNote(repo, isPublic=True)
+    with pytest.raises(notes.PermissionDenied):
+        notes.listShares(makeActor(repo, "carol"), note["id"], repo)
+
+
+def test_super_admin_can_list_the_shares_of_any_note():
+    repo = makeRepo()
+    note = makeAliceNote(repo)
+    shareWith(repo, note["id"], "bob")
+    result = notes.listShares(makeActor(repo, "dave"), note["id"], repo)
+    assert [share["userId"] for share in result] == ["bob"]
+
+
+def test_listing_the_shares_of_a_missing_note_gets_not_found():
+    repo = makeRepo()
+    with pytest.raises(notes.NotFound):
+        notes.listShares(makeActor(repo, "alice"), "no-such-note", repo)

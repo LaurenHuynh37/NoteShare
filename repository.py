@@ -74,6 +74,16 @@ class SupabaseRepository:
             return None
         return response.user.id if response and response.user else None
 
+    def getProfilesByIds(self, userIds):
+        """The profiles for these user ids, fetched in ONE query rather than
+        one per user. Malformed ids are dropped -- Postgres raises on a
+        non-UUID, and one couldn't match a real profile anyway."""
+        validIds = [userId for userId in userIds if isUuid(userId)]
+        if not validIds:
+            return []
+        response = self.client.table("profiles").select("*").in_("id", validIds).execute()
+        return [{"id": row["id"], "email": row["email"], "role": row["role"]} for row in response.data]
+
     def getProfileByEmail(self, email):
         response = self.client.table("profiles").select("*").eq("email", email).execute()
         if not response.data:

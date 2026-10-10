@@ -1,4 +1,4 @@
-from permissions import canEdit, canView
+from permissions import canEdit, canView, canViewShares
 
 
 # Small builders so each test only spells out the one detail it cares about.
@@ -72,3 +72,26 @@ def test_super_admin_can_edit_a_note_they_own_themselves():
     # Same person as the test above, opposite answer -- ownership alone decides.
     dave = makeActor("dave", role="superAdmin")
     assert canEdit(dave, makeNote(ownerId="dave")) is True
+
+
+# ---------- canViewShares ----------
+
+
+def test_owner_can_view_who_their_note_is_shared_with():
+    assert canViewShares(makeActor("alice"), makeNote(ownerId="alice")) is True
+
+
+def test_shared_user_cannot_view_who_else_the_note_is_shared_with():
+    # Bob can read the note, but the guest list is the owner's business.
+    assert canViewShares(makeActor("bob"), makeNote(ownerId="alice")) is False
+
+
+def test_stranger_cannot_view_the_shares_of_a_public_note():
+    # Public means "anyone can read the note", not "anyone can see its guest list".
+    assert canViewShares(makeActor("carol"), makeNote(ownerId="alice", isPublic=True)) is False
+
+
+def test_super_admin_can_view_the_shares_of_any_note():
+    # Reading, not changing: the same oversight a super-admin has over notes.
+    dave = makeActor("dave", role="superAdmin")
+    assert canViewShares(dave, makeNote(ownerId="alice")) is True

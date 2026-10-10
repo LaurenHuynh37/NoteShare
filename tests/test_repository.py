@@ -132,3 +132,15 @@ def test_get_user_id_from_token_does_not_hide_a_network_failure_as_a_bad_token()
     except ConnectionError:
         return
     raise AssertionError("A network failure should not be swallowed.")
+
+
+# ---------- looking up several profiles at once ----------
+
+
+def test_get_profiles_by_ids_with_no_ids_returns_an_empty_list_without_querying():
+    assert SupabaseRepository(ExplodingClient()).getProfilesByIds([]) == []
+
+
+def test_get_profiles_by_ids_ignores_malformed_ids_without_querying():
+    # Postgres raises on a non-UUID; it couldn't match a real profile anyway.
+    assert SupabaseRepository(ExplodingClient()).getProfilesByIds(["no-such-user"]) == []

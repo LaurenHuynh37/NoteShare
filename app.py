@@ -116,6 +116,13 @@ def deleteNote(noteId):
     return "", 204
 
 
+@app.get("/notes/<noteId>/shares")
+def getShares(noteId):
+    repo = getRepo()
+    actor = requireActor(repo)
+    return jsonify({"shares": notes.listShares(actor, noteId, repo)})
+
+
 @app.post("/notes/<noteId>/shares")
 def postShare(noteId):
     repo = getRepo()

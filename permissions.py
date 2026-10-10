@@ -43,3 +43,17 @@ def canEdit(actor, note):
     gets full rights, because this asks only about ownership, not role.
     """
     return actor["id"] == note["ownerId"]
+
+
+def canViewShares(actor, note):
+    """True if this actor may see who the note is shared with.
+
+    The owner, and a super-admin. Being able to READ a note does not carry
+    this with it: a person the note was shared with, or a stranger looking at
+    a public note, has no business seeing the rest of the guest list.
+
+    A super-admin is allowed because listing shares only reads, the same
+    oversight they have over notes. This mirrors the note_shares SELECT
+    policy in schema.sql, so the two layers agree.
+    """
+    return actor["role"] == "superAdmin" or actor["id"] == note["ownerId"]

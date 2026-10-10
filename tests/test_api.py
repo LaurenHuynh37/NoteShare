@@ -260,6 +260,57 @@ def test_shared_user_cannot_revoke_a_share(client):
     assert client.delete(f"/notes/{note['id']}/shares/bob", headers=loginAs("bob")).status_code == 403
 
 
+# ---------- GET /notes/<id>/shares ----------
+
+
+def test_owner_can_list_who_a_note_is_shared_with(client):
+    note = createNote(client, "alice")
+    shareNote(client, "alice", note["id"], "carol@example.com")
+    shareNote(client, "alice", note["id"], "bob@example.com")
+    response = client.get(f"/notes/{note['id']}/shares", headers=loginAs("alice"))
+    assert response.status_code == 200
+    assert response.get_json() == {
+        "shares": [
+            {"userId": "bob", "email": "bob@example.com"},
+            {"userId": "carol", "email": "carol@example.com"},
+        ]
+    }
+
+
+def test_a_revoked_share_disappears_from_the_list(client):
+    note = createNote(client, "alice")
+    shareNote(client, "alice", note["id"], "bob@example.com")
+    client.delete(f"/notes/{note['id']}/shares/bob", headers=loginAs("alice"))
+    response = client.get(f"/notes/{note['id']}/shares", headers=loginAs("alice"))
+    assert response.get_json() == {"shares": []}
+
+
+def test_shared_user_listing_the_shares_gets_403(client):
+    note = createNote(client, "alice")
+    shareNote(client, "alice", note["id"], "bob@example.com")
+    response = client.get(f"/notes/{note['id']}/shares", headers=loginAs("bob"))
+    assert response.status_code == 403
+    assert errorCode(response) == "PERMISSION_DENIED"
+
+
+def test_stranger_listing_the_shares_of_a_private_note_gets_404(client):
+    note = createNote(client, "alice")
+    response = client.get(f"/notes/{note['id']}/shares", headers=loginAs("carol"))
+    assert response.status_code == 404
+
+
+def test_super_admin_can_list_the_shares_of_any_note(client):
+    note = createNote(client, "alice")
+    shareNote(client, "alice", note["id"], "bob@example.com")
+    response = client.get(f"/notes/{note['id']}/shares", headers=loginAs("dave"))
+    assert response.status_code == 200
+    assert [share["userId"] for share in response.get_json()["shares"]] == ["bob"]
+
+
+def test_listing_shares_requires_a_login(client):
+    assert client.get("/notes/n1/shares").status_code == 401
+
+
 # ---------- GET /admin/notes ----------
 
 
