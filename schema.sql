@@ -72,16 +72,140 @@ insert into public.profiles (id, email)
 select id, email from auth.users
 on conflict (id) do nothing;
 
--- Row Level Security. Tables made by SQL start with RLS OFF, and Supabase
--- exposes every public table to anyone holding the anon key -- which is
--- public by design (it ships inside any front end). So RLS is switched on
--- immediately. With no policies yet, that means the anon and logged-in-user
--- keys can read and write NOTHING; only the backend's service key, which
--- bypasses RLS, can touch these tables.
+-- ---------- Row Level Security ----------
 --
--- The policies that let a browser talk to Supabase directly (mirroring
--- permissions.py's canView / canEdit) come in Phase 6, once the Python
--- rules are green.
+-- Tables made by SQL start with RLS OFF, and Supabase exposes every public
+-- table to anyone holding the anon key -- which is public by design (it ships
+-- inside any front end). So RLS is switched on for every table. With RLS on
+-- and no policy for an action, that action is refused.
+--
+-- The backend uses the service key, which bypasses RLS entirely, so none of
+-- this changes how the Flask app behaves. The policies below are the second
+-- layer: they let a browser talk to Supabase directly (anon key + the user's
+-- login) and still be held to exactly the rules in permissions.py:
+--
+--   canView(actor, note)  ->  the SELECT policy on notes
+--   canEdit(actor, note)  ->  the UPDATE and DELETE policies on notes
+--   "only the owner shares" -> the INSERT and DELETE policies on note_shares
+--
+-- tests/test_rls_live.py proves each policy against the real database.
 alter table profiles enable row level security;
 alter table notes enable row level security;
 alter table note_shares enable row level security;
+
+-- Helper functions for the policies. Why they exist: a notes policy needs to
+-- look in note_shares, and a note_shares policy needs to look in notes. Each
+-- lookup runs that table's own policy, which looks back at the first table,
+-- and Postgres stops with "infinite recursion detected in policy". These
+-- functions are security definer, so they read the tables WITHOUT applying
+-- RLS, which breaks the loop. They live in the `private` schema because
+-- anything in `public` is callable over the API at /rest/v1/rpc/..., and
+-- search_path is pinned so they can't be tricked into using a look-alike table.
+create schema if not exists private;
+revoke all on schema private from public, anon;
+grant usage on schema private to authenticated;
+
+create function private.is_super_admin()
+returns boolean
+language sql
+security definer
+stable
+set search_path = ''
+as $$
+  select exists (
+    select 1 from public.profiles
+    where id = (select auth.uid()) and role = 'superAdmin'
+  );
+$$;
+
+create function private.is_note_owner(target_note_id uuid)
+returns boolean
+language sql
+security definer
+stable
+set search_path = ''
+as $$
+  select exists (
+    select 1 from public.notes
+    where id = target_note_id and owner_id = (select auth.uid())
+  );
+$$;
+
+create function private.is_note_shared_with_me(target_note_id uuid)
+returns boolean
+language sql
+security definer
+stable
+set search_path = ''
+as $$
+  select exists (
+    select 1 from public.note_shares
+    where note_id = target_note_id and user_id = (select auth.uid())
+  );
+$$;
+
+-- Logged-in users may call the helpers (policies run as them); nobody else.
+revoke execute on all functions in schema private from public, anon;
+grant execute on all functions in schema private to authenticated;
+
+-- Every policy is "to authenticated": the anon key, with no login, gets nothing.
+-- (select auth.uid()) is wrapped in a select so Postgres evaluates it once per
+-- query instead of once per row.
+
+-- profiles: you can read your own row. There is deliberately NO insert, update
+-- or delete policy -- profiles hold the global role, so if users could change
+-- their own row anyone could make themselves a super-admin. Rows are created
+-- by the signup trigger and changed only with the service key.
+create policy "profiles: read your own"
+  on profiles for select to authenticated
+  using (id = (select auth.uid()));
+
+create policy "profiles: super-admin reads all"
+  on profiles for select to authenticated
+  using (private.is_super_admin());
+
+-- notes: the four ways to see a note, exactly as in canView -- you own it, it
+-- is public, it was shared with you, or you are a super-admin.
+create policy "notes: read what you may view"
+  on notes for select to authenticated
+  using (
+    owner_id = (select auth.uid())
+    or is_public
+    or private.is_note_shared_with_me(id)
+    or private.is_super_admin()
+  );
+
+-- You can only create notes as yourself.
+create policy "notes: create as yourself"
+  on notes for insert to authenticated
+  with check (owner_id = (select auth.uid()));
+
+-- canEdit is ownership only, so a shared user and a super-admin get nothing
+-- here. WITH CHECK stops an owner handing the note to someone else by
+-- rewriting owner_id.
+create policy "notes: owner updates"
+  on notes for update to authenticated
+  using (owner_id = (select auth.uid()))
+  with check (owner_id = (select auth.uid()));
+
+create policy "notes: owner deletes"
+  on notes for delete to authenticated
+  using (owner_id = (select auth.uid()));
+
+-- note_shares: you can see the shares you are part of and the shares on your
+-- own notes (a super-admin sees all); only the owner adds or removes them.
+create policy "note_shares: read yours or those on your notes"
+  on note_shares for select to authenticated
+  using (
+    user_id = (select auth.uid())
+    or private.is_note_owner(note_id)
+    or private.is_super_admin()
+  );
+
+create policy "note_shares: owner shares"
+  on note_shares for insert to authenticated
+  with check (private.is_note_owner(note_id));
+
+create policy "note_shares: owner revokes"
+  on note_shares for delete to authenticated
+  using (private.is_note_owner(note_id));
