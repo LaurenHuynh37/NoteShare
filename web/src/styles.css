@@ -1,0 +1,579 @@
+/* ---------- Passed notes ----------
+   Grounded in the thing this app does: people pass notes to each other, and
+   only the people a note was passed to get to read it. So every note is
+   folded notebook paper on a school desk, and the handwritten line on it --
+   "From alice@...", "To: bob@...", "Kept to myself" -- is the permission
+   model, made visible. That handwriting (the one place the second typeface
+   is used) is the signature element; everything else stays plain. Opening
+   a note unfolds it once, and that is the only motion that happens on its
+   own. */
+
+:root {
+  --desk: #d4dcd5;
+  --paper: #fcfdff;
+  --rule: #bdd0ec;
+  --rule-strong: #8fa6cf;
+  --margin: #d6424c;
+  --margin-ink: #b3262f; /* the margin red, darkened so it reads as text */
+  --ballpoint: #2443a8;
+  --graphite: #373b44;
+  --graphite-soft: #3f4550;
+  --flap: #e3ebf8;
+
+  --font-body: "Atkinson Hyperlegible Next", system-ui, "Segoe UI", sans-serif;
+  --font-hand: "Nanum Pen Script", "Bradley Hand", cursive;
+
+  /* The spacing between ruled lines. Note text sits on these. */
+  --line: 28px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--desk);
+  color: var(--graphite);
+  font-family: var(--font-body);
+  font-size: 1rem;
+  line-height: 1.5;
+}
+
+h1,
+h2 {
+  line-height: 1.2;
+  margin: 0;
+}
+
+h1 {
+  font-size: 1.9375rem;
+}
+
+h2 {
+  font-size: 1.25rem;
+}
+
+a {
+  color: var(--ballpoint);
+}
+
+button,
+input,
+textarea {
+  font: inherit;
+}
+
+:focus-visible {
+  outline: 3px solid var(--ballpoint);
+  outline-offset: 2px;
+}
+
+.quiet {
+  color: var(--graphite-soft);
+}
+
+/* ---------- page frame ---------- */
+
+.app {
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 16px 16px 4rem;
+}
+
+.app-loading {
+  margin: 20vh 0 0;
+  text-align: center;
+  color: var(--graphite-soft);
+}
+
+.bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding-bottom: 16px;
+}
+
+.brand {
+  font-size: 1.25rem;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.bar nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 16px;
+}
+
+.who {
+  color: var(--graphite-soft);
+  overflow-wrap: anywhere;
+}
+
+/* ---------- buttons ---------- */
+
+.button,
+.button-quiet {
+  display: inline-block;
+  cursor: pointer;
+  text-decoration: none;
+  font-weight: 600;
+  border-radius: 4px;
+  border: 2px solid var(--ballpoint);
+  padding: 8px 16px;
+}
+
+.button {
+  background: var(--ballpoint);
+  color: #fff;
+}
+
+.button:disabled {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+.button-quiet {
+  background: transparent;
+  color: var(--ballpoint);
+  border-color: transparent;
+  text-decoration: underline;
+  padding-left: 8px;
+  padding-right: 8px;
+}
+
+.button-danger {
+  background: var(--margin-ink);
+  border-color: var(--margin-ink);
+}
+
+.button-danger-text {
+  color: var(--margin-ink);
+}
+
+/* ---------- the desk: tabs and the pile ---------- */
+
+.stack-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 24px;
+}
+
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+/* Index tabs on a folder: the chosen one is paper, the rest are the desk. */
+.tab {
+  cursor: pointer;
+  border: 2px solid var(--rule-strong);
+  border-radius: 6px 6px 0 0;
+  background: transparent;
+  color: var(--graphite);
+  font-weight: 600;
+  padding: 6px 14px;
+}
+
+.tab[aria-selected="true"] {
+  background: var(--paper);
+  border-color: var(--ballpoint);
+  color: var(--ballpoint);
+}
+
+.pile {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+/* The shadow goes on the <li> and the folded corner is cut from the <a>:
+   a clip-path would otherwise slice the shadow off too. The tilt is a few
+   tenths of a degree, and the notes overlap a little, so it reads as paper
+   on a desk rather than a grid of cards. */
+.folded {
+  transform: rotate(var(--tilt));
+  filter: drop-shadow(0 1px 2px rgba(40, 52, 64, 0.35));
+}
+
+.folded + .folded {
+  margin-top: -6px;
+}
+
+.folded a {
+  position: relative;
+  display: block;
+  padding: 16px 40px 14px 36px;
+  color: var(--graphite);
+  text-decoration: none;
+  background-color: var(--paper);
+  background-image: linear-gradient(90deg, transparent 0 22px, var(--margin) 22px 24px, transparent 24px);
+  clip-path: polygon(0 0, calc(100% - 28px) 0, 100% 28px, 100% 100%, 0 100%);
+}
+
+/* The folded-over corner. */
+.folded a::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 28px;
+  height: 28px;
+  background: linear-gradient(225deg, transparent 50%, var(--flap) 50%);
+}
+
+.folded-title {
+  display: block;
+  font-size: 1.25rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.folded a:hover .folded-title {
+  text-decoration: underline;
+}
+
+.handwriting {
+  display: block;
+  font-family: var(--font-hand);
+  font-size: 1.5rem;
+  line-height: 1.2;
+  color: var(--ballpoint);
+  margin: 2px 0 0;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- an opened note, and the forms ---------- */
+
+/* Ruled paper with a red margin line down the left. */
+.sheet,
+.paper-form {
+  position: relative;
+  background: var(--paper);
+  padding: 24px 24px 24px 60px;
+  box-shadow: 0 1px 3px rgba(40, 52, 64, 0.3);
+}
+
+.sheet::before,
+.paper-form::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 44px;
+  width: 2px;
+  background: var(--margin);
+}
+
+/* Opening a note unfolds it from the top. The only motion that happens
+   without being asked for. */
+.sheet {
+  transform-origin: top center;
+  animation: unfold 300ms ease-out;
+}
+
+@keyframes unfold {
+  from {
+    transform: perspective(900px) rotateX(-60deg);
+  }
+  to {
+    transform: perspective(900px) rotateX(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sheet {
+    animation: none;
+  }
+}
+
+.sheet-head {
+  margin-bottom: 16px;
+}
+
+.sheet-head h1 {
+  overflow-wrap: anywhere;
+}
+
+.sheet-head .handwriting {
+  font-size: 1.75rem;
+  margin-top: 4px;
+}
+
+/* The text sits ON the rules: the line height equals the spacing between
+   them, and the rule is drawn in the bottom pixel of each line. */
+.sheet-body {
+  margin: 0;
+  max-width: 68ch;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: var(--line);
+  background-image: repeating-linear-gradient(
+    to bottom,
+    transparent 0,
+    transparent calc(var(--line) - 1px),
+    var(--rule) calc(var(--line) - 1px),
+    var(--rule) var(--line)
+  );
+}
+
+.sheet-link {
+  margin: var(--line) 0 0;
+  overflow-wrap: anywhere;
+}
+
+.sheet-date {
+  margin: var(--line) 0 0;
+  font-size: 0.875rem;
+  color: var(--graphite-soft);
+}
+
+.sheet-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 16px;
+}
+
+.confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  font-weight: 600;
+}
+
+.paper-form h1,
+.paper-form h2 {
+  margin-bottom: 16px;
+}
+
+.paper-form label {
+  display: block;
+  margin-bottom: 16px;
+  font-weight: 600;
+  font-size: 0.9375rem;
+}
+
+.paper-form input:not([type="checkbox"]),
+.paper-form textarea,
+.pass-form input {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  padding: 8px 10px;
+  color: var(--graphite);
+  background: #fff;
+  border: 1px solid var(--rule-strong);
+  border-radius: 3px;
+  font-weight: 400;
+}
+
+.paper-form textarea {
+  resize: vertical;
+  line-height: var(--line);
+}
+
+[aria-invalid="true"] {
+  border-color: var(--margin-ink);
+}
+
+.count {
+  display: block;
+  text-align: right;
+  font-size: 0.8125rem;
+  font-weight: 400;
+  color: var(--graphite-soft);
+}
+
+.field {
+  margin-bottom: 16px;
+}
+
+.paper-form .field label {
+  margin-bottom: 0;
+}
+
+.field.check {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0 8px;
+  align-items: center;
+}
+
+.check input {
+  width: 1.125rem;
+  height: 1.125rem;
+  accent-color: var(--ballpoint);
+}
+
+.hint {
+  grid-column: 2;
+  font-weight: 400;
+  color: var(--graphite-soft);
+}
+
+.form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.form-error {
+  margin: 8px 0;
+  font-weight: 600;
+  color: var(--margin-ink);
+}
+
+.form-info {
+  margin: 8px 0;
+  font-weight: 600;
+  color: var(--ballpoint);
+}
+
+/* ---------- sign in ---------- */
+
+.signin {
+  max-width: 420px;
+  margin: 0 auto;
+  padding: 10vh 16px 4rem;
+}
+
+.signin h1 {
+  font-size: 2.4375rem;
+}
+
+.signin-lede {
+  margin: 8px 0 24px;
+  max-width: 34ch;
+}
+
+/* The log-in form is the first note you see: slightly crooked, like the
+   ones in the pile. */
+.signin .paper-form {
+  transform: rotate(-0.6deg);
+}
+
+/* ---------- guest list ---------- */
+
+.guests {
+  margin-top: 32px;
+}
+
+.guests ul {
+  list-style: none;
+  margin: 8px 0 16px;
+  padding: 0;
+}
+
+.guests li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--rule-strong);
+  overflow-wrap: anywhere;
+}
+
+.pass-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+}
+
+.pass-form label {
+  flex: 1 1 240px;
+  font-weight: 600;
+  font-size: 0.9375rem;
+}
+
+/* ---------- messages ---------- */
+
+.notice {
+  margin-top: 8px;
+  padding: 20px 24px;
+  background: var(--paper);
+  box-shadow: 0 1px 3px rgba(40, 52, 64, 0.3);
+}
+
+.notice p {
+  margin: 8px 0 16px;
+  max-width: 60ch;
+}
+
+.notice h2 + .button,
+.notice h2 + .button-quiet {
+  margin-top: 16px;
+}
+
+.ledger {
+  list-style: none;
+  margin: 16px 0 0;
+  padding: 0;
+}
+
+.ledger li {
+  display: grid;
+  gap: 2px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--rule-strong);
+}
+
+.ledger a {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.ledger span {
+  color: var(--graphite-soft);
+  overflow-wrap: anywhere;
+}
+
+/* Always in the page (so screen readers announce changes); invisible when empty. */
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  max-width: calc(100vw - 32px);
+  padding: 10px 16px;
+  border-radius: 4px;
+  background: var(--graphite);
+  color: var(--paper);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.toast:empty {
+  padding: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* ---------- small screens ---------- */
+
+@media (max-width: 480px) {
+  .sheet,
+  .paper-form {
+    padding-left: 44px;
+    padding-right: 16px;
+  }
+
+  .sheet::before,
+  .paper-form::before {
+    left: 30px;
+  }
+}

@@ -2,8 +2,8 @@
 
 A backend for writing notes and sharing them with specific people. Users log
 in with Supabase Auth, write notes, and share a note by email; a super-admin
-can read every note. There is no front end yet -- this is the JSON API a
-front end will call.
+can read every note. It has a Flask JSON API (this folder) and a React front
+end in `web/` (see "The front end" below).
 
 The rules for who may see or change a note (`permissions.py`) are two tiny
 pure functions with no database and no Flask. `notes.py` enforces them,
@@ -68,13 +68,16 @@ Credentials live in the `.env` file at the repo root (already git-ignored):
 
 ```
 Supabase_URL=https://<your-project>.supabase.co
-Supabase_Service_Key=<your service_role / secret key>
+Supabase_Anon_Key=<your publishable / anon key>
+Supabase_Service_Key=<your service_role / secret key>   # tests and admin only
 ```
 
-**Use the service key, not the anon key.** The anon key is public by design
-(it ships inside any front end) and is blocked from these tables. The service
-key bypasses Row Level Security, so it must only ever live in `.env` on the
-server -- never commit it, never send it to a browser.
+**The running server and the front end need only the URL and the anon key.**
+The server acts as whoever is logged in (it attaches their token to every
+database call), so Row Level Security applies to everything it does. The
+service key bypasses RLS, so it is only for the live tests (which create and
+delete throwaway users) and your own admin work in the Supabase dashboard.
+Never commit it, never send it to a browser.
 
 ### Create the tables
 
@@ -121,9 +124,15 @@ The rules for who may see or change a note are enforced twice:
    that reaches Supabase directly with the public anon key plus a user's
    login, such as a future front end that skips this backend.
 
-The backend uses the service key, which bypasses RLS, so layer 1 is what
-protects the API. Layer 2 means a bug or shortcut in a front end can't expose
-notes, because the database refuses regardless.
+The backend acts as the logged-in user (not with the service key), so both
+layers apply to every request. A bug in the Python rules, or a shortcut in a
+front end, still can't expose notes, because the database refuses regardless.
+
+Because a user can read only their own `profiles` row, two small
+`security definer` functions answer the questions that need other people's
+emails: `find_user_by_email` (used when sharing) and `user_emails` (owner and
+guest emails, limited to people you are connected to through a note). Neither
+ever returns a role, and both are blocked for the anon key.
 
 | Rule in `permissions.py` | Policy in `schema.sql` |
 |---|---|
@@ -197,7 +206,24 @@ with codes `UNAUTHORIZED` (401), `BAD_REQUEST` (400), `PERMISSION_DENIED`
   stays the single source of truth. Fine here; a large deployment would push
   the same rule into a SQL query.
 
+## The front end
+
+`web/` is a React + TypeScript app (Vite, plain CSS) in the same shape as the
+other mini-projects. Notes look like folded notebook paper, and the handwritten
+line on each one ("From alice@...", "To: bob@...") shows who can read it.
+
+```
+python3 app.py              # the API, on :5001
+cd web && npm install && npm run dev    # the site, on http://127.0.0.1:5173
+```
+
+It reads `Supabase_URL` and `Supabase_Anon_Key` from the repo-root `.env`
+(only those two reach the browser). Vite forwards `/api/...` to Flask, so
+there is no CORS to configure in development. `GET /me` returns the logged-in
+user, and every note carries `ownerEmail` and `access`
+(`owner` / `shared` / `public` / `admin`) so the site can sort notes into tabs.
+
 ## Not built yet
 
-- **Sign-up and login endpoints.** The front end will use Supabase Auth
+- **Sign-up and login endpoints.** The front end uses Supabase Auth
   directly for those.
