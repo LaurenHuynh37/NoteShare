@@ -14,7 +14,9 @@ def repo(monkeypatch):
     repo.addProfile("bob", "bob@example.com")
     repo.addProfile("carol", "carol@example.com")
     repo.addProfile("dave", "dave@example.com", role="superAdmin")
-    monkeypatch.setattr(flaskApp, "getRepo", lambda: repo)
+    # The real getRepo builds a repository signed in as the token's owner;
+    # the fake ignores the token and always hands back the same repository.
+    monkeypatch.setattr(flaskApp, "getRepo", lambda token: repo)
     return repo
 
 
@@ -44,7 +46,57 @@ def errorCode(response):
     return response.get_json()["error"]["code"]
 
 
+# ---------- GET /me ----------
+
+
+def test_me_returns_the_logged_in_users_id_email_and_role(client):
+    response = client.get("/me", headers=loginAs("dave"))
+    assert response.status_code == 200
+    assert response.get_json() == {"id": "dave", "email": "dave@example.com", "role": "superAdmin"}
+
+
+def test_me_requires_a_login(client):
+    response = client.get("/me")
+    assert response.status_code == 401
+    assert errorCode(response) == "UNAUTHORIZED"
+
+
+# ---------- notes carry their owner and why you can see them ----------
+
+
+def test_note_responses_include_owner_email_and_access(client):
+    note = createNote(client, "alice", isPublic=True)
+    assert (note["ownerEmail"], note["access"]) == ("alice@example.com", "owner")
+    asCarol = client.get(f"/notes/{note['id']}", headers=loginAs("carol")).get_json()
+    assert (asCarol["ownerEmail"], asCarol["access"]) == ("alice@example.com", "public")
+    listed = client.get("/notes", headers=loginAs("carol")).get_json()["notes"]
+    assert [(n["id"], n["access"]) for n in listed] == [(note["id"], "public")]
+
+
 # ---------- logging in ----------
+
+
+def test_each_request_builds_its_repository_from_that_requests_token(client, monkeypatch, repo):
+    # The API no longer holds a master key: every request talks to the
+    # database as the person who made it, so it must be given their token.
+    tokens = []
+
+    def recordingGetRepo(token):
+        tokens.append(token)
+        return repo
+
+    monkeypatch.setattr(flaskApp, "getRepo", recordingGetRepo)
+    client.get("/notes", headers=loginAs("alice"))
+    client.get("/notes", headers=loginAs("bob"))
+    assert tokens == ["token-alice", "token-bob"]
+
+
+def test_a_request_with_no_token_never_builds_a_repository(client, monkeypatch):
+    def explodingGetRepo(token):
+        raise AssertionError("No token, so there is no one to act as.")
+
+    monkeypatch.setattr(flaskApp, "getRepo", explodingGetRepo)
+    assert client.get("/notes").status_code == 401
 
 
 def test_request_with_no_token_gets_401(client):

@@ -313,3 +313,101 @@ def test_user_cannot_promote_themselves_to_super_admin(world):
 def test_super_admin_can_read_every_profile(world):
     ids = {row["id"] for row in db(world, "dave").table("profiles").select("id").execute().data}
     assert {userId(world, name) for name in ("alice", "bob", "carol", "dave")} <= ids
+
+
+# ---------- the two email lookup functions ----------
+# The API acts as the signed-in user, who can read only their own profile, so
+# these security-definer functions answer "which account has this email?" and
+# "whose emails may I see?". They must not become a way to browse everyone.
+
+
+def lookupByEmail(world, name, email):
+    return db(world, name).rpc("find_user_by_email", {"lookup_email": email}).execute().data
+
+
+def emailsVisibleTo(world, name, targetNames):
+    ids = [userId(world, target) for target in targetNames]
+    rows = db(world, name).rpc("user_emails", {"user_ids": ids}).execute().data
+    return {row["id"] for row in rows}
+
+
+def test_anyone_logged_in_can_find_an_account_by_email(world):
+    bob = world["users"]["bob"]
+    assert lookupByEmail(world, "alice", bob["email"]) == [{"id": bob["id"], "email": bob["email"]}]
+
+
+def test_finding_an_account_by_email_ignores_case_and_spaces(world):
+    bob = world["users"]["bob"]
+    assert lookupByEmail(world, "alice", f"  {bob['email'].upper()} ")[0]["id"] == bob["id"]
+
+
+def test_finding_an_unregistered_email_returns_nothing(world):
+    assert lookupByEmail(world, "alice", "nobody-here@example.com") == []
+
+
+def test_finding_an_account_never_reveals_its_role(world):
+    row = lookupByEmail(world, "alice", world["users"]["dave"]["email"])[0]
+    assert set(row) == {"id", "email"}
+
+
+def test_the_anon_key_cannot_call_either_email_function(world):
+    loggedOut = create_client(world["url"], world["anonKey"])
+    for name, params in (
+        ("find_user_by_email", {"lookup_email": world["users"]["bob"]["email"]}),
+        ("user_emails", {"user_ids": [userId(world, "bob")]}),
+    ):
+        try:
+            data = loggedOut.rpc(name, params).execute().data
+        except Exception:
+            continue  # refusing with an error is the expected outcome
+        assert data == [], name
+
+
+def test_a_stranger_cannot_see_an_email_through_user_emails(world):
+    seedNote(world, "alice")  # private, never shared
+    assert emailsVisibleTo(world, "carol", ["alice", "bob"]) == set()
+
+
+def test_you_can_see_your_own_email(world):
+    assert emailsVisibleTo(world, "carol", ["carol"]) == {userId(world, "carol")}
+
+
+def test_you_can_see_the_email_of_whoever_owns_a_note_shared_with_you(world):
+    noteId = seedNote(world, "alice")
+    seedShare(world, noteId, "bob")
+    assert emailsVisibleTo(world, "bob", ["alice"]) == {userId(world, "alice")}
+
+
+def test_you_can_see_the_email_of_the_owner_of_a_public_note(world):
+    seedNote(world, "alice", is_public=True)
+    assert emailsVisibleTo(world, "carol", ["alice"]) == {userId(world, "alice")}
+
+
+def test_an_owner_can_see_the_emails_of_the_people_a_note_is_shared_with(world):
+    noteId = seedNote(world, "alice")
+    seedShare(world, noteId, "bob")
+    assert emailsVisibleTo(world, "alice", ["bob", "carol"]) == {userId(world, "bob")}
+
+
+def test_someone_a_note_is_shared_with_cannot_see_the_other_guests(world):
+    noteId = seedNote(world, "alice")
+    seedShare(world, noteId, "bob")
+    seedShare(world, noteId, "carol")
+    assert emailsVisibleTo(world, "bob", ["carol"]) == set()
+
+
+def test_a_super_admin_can_see_every_email(world):
+    everyone = ["alice", "bob", "carol", "dave"]
+    assert emailsVisibleTo(world, "dave", everyone) == {userId(world, name) for name in everyone}
+
+
+def test_an_owner_can_share_by_upserting_a_share_row_as_themselves(world):
+    # The API's addShare() uses upsert(ignore_duplicates=True); make sure that
+    # call shape works under RLS, where it needs only the insert policy.
+    noteId = seedNote(world, "alice")
+    row = {"note_id": noteId, "user_id": userId(world, "bob")}
+    for _ in range(2):  # twice: sharing again is harmless
+        db(world, "alice").table("note_shares").upsert(
+            row, on_conflict="note_id,user_id", ignore_duplicates=True
+        ).execute()
+    assert noteId in noteIdsSeenBy(world, "bob")

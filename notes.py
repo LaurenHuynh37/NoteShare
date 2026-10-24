@@ -134,6 +134,50 @@ def loadEditableNote(actor, noteId, repo):
     return note
 
 
+# ---------- who a note is from, and why the actor can see it ----------
+
+
+def accessFor(actor, note, isSharedWithMe):
+    """Why this actor can see this note: "owner", "shared", "public" or
+    "admin" -- the FIRST that applies, so a note that is both shared and
+    public reads as "shared".
+
+    This only describes access the actor already has so a front end can sort
+    notes into tabs. It grants nothing: permissions.py still decides who may
+    do what. Call it only for a note the actor can view, which is why the
+    last case is "admin" -- the only way left to see it is the global role.
+    """
+    if note["ownerId"] == actor["id"]:
+        return "owner"
+    if isSharedWithMe:
+        return "shared"
+    if note["isPublic"]:
+        return "public"
+    return "admin"
+
+
+def withContext(actor, noteList, sharedNoteIds, repo):
+    """Copies of these notes, each with its `ownerEmail` and `access` added.
+
+    All the owners are looked up in ONE query, not one per note."""
+    ownerIds = sorted({note["ownerId"] for note in noteList})
+    emails = {profile["id"]: profile["email"] for profile in repo.getProfilesByIds(ownerIds)}
+    return [
+        {
+            **note,
+            "ownerEmail": emails.get(note["ownerId"]),
+            "access": accessFor(actor, note, note["id"] in sharedNoteIds),
+        }
+        for note in noteList
+    ]
+
+
+def ownNote(actor, note):
+    """A note the actor owns, with the same two extra facts. No lookup needed:
+    the owner is the actor."""
+    return {**note, "ownerEmail": actor["email"], "access": "owner"}
+
+
 # ---------- notes ----------
 
 
@@ -141,11 +185,13 @@ def createNote(actor, fields, repo):
     cleaned = cleanFields(fields, requireTitle=True)
     # The owner is always the logged-in actor -- never something the client sent.
     newNote = {"body": "", "url": None, "isPublic": False, **cleaned}
-    return repo.createNote(actor["id"], newNote)
+    return ownNote(actor, repo.createNote(actor["id"], newNote))
 
 
 def getNote(actor, noteId, repo):
-    return loadViewableNote(actor, noteId, repo)
+    note = loadViewableNote(actor, noteId, repo)
+    sharedNoteIds = {noteId} if actor["id"] in repo.getShares(noteId) else set()
+    return withContext(actor, [note], sharedNoteIds, repo)[0]
 
 
 def listNotes(actor, repo):
@@ -162,7 +208,7 @@ def listNotes(actor, repo):
         sharedUserIds = [actor["id"]] if note["id"] in sharedNoteIds else []
         if canView(actor, note, sharedUserIds):
             visible.append(note)
-    return visible
+    return withContext(actor, visible, sharedNoteIds, repo)
 
 
 def updateNote(actor, noteId, fields, repo):
@@ -170,7 +216,7 @@ def updateNote(actor, noteId, fields, repo):
     cleaned = cleanFields(fields, requireTitle=False)
     if not cleaned:
         raise BadRequest("Nothing to update.")
-    return repo.updateNote(noteId, cleaned)
+    return ownNote(actor, repo.updateNote(noteId, cleaned))
 
 
 def deleteNote(actor, noteId, repo):
@@ -232,4 +278,4 @@ def listAllNotes(actor, repo):
     """Every note in the system. Super-admin only."""
     if actor["role"] != "superAdmin":
         raise PermissionDenied("Only a super-admin can list every note.")
-    return repo.listAllNotes()
+    return withContext(actor, repo.listAllNotes(), repo.getSharedNoteIds(actor["id"]), repo)

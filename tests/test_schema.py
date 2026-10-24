@@ -73,7 +73,9 @@ def test_policy_helper_functions_live_in_the_private_schema():
     # The helpers are security definer, so they stay out of reach in `private`.
     sql = readSchema()
     publicFunctions = re.findall(r"create (?:or replace )?function public\.(\w+)", sql)
-    assert publicFunctions == ["handle_new_user"]
+    # The only other public functions are the two email lookups, which must be
+    # callable over rpc() -- see test_email_lookup_functions_* below.
+    assert publicFunctions == ["handle_new_user", "find_user_by_email", "user_emails"]
     assert "create function private.is_super_admin" in sql
     assert "create function private.is_note_owner" in sql
     assert "create function private.is_note_shared_with_me" in sql
@@ -85,3 +87,35 @@ def test_private_helper_functions_pin_their_search_path():
     sql = readSchema()
     for match in re.finditer(r"create function private\.\w+.*?\$\$;", sql, flags=re.DOTALL):
         assert "set search_path = ''" in match.group(0), match.group(0)[:60]
+
+
+# ---------- the two email lookup functions ----------
+# Under RLS a user can read only their own profiles row, so these security
+# definer functions answer the two questions the API needs. They sit in
+# `public` because rpc() can only call that schema, which makes their
+# grants the thing to guard.
+
+
+def publicFunctionSql(name):
+    match = re.search(rf"create function public\.{name}.*?\$\$;", readSchema(), flags=re.DOTALL)
+    assert match, name
+    return match.group(0)
+
+
+def test_email_lookup_functions_pin_their_search_path():
+    for name in ("find_user_by_email", "user_emails"):
+        assert "set search_path = ''" in publicFunctionSql(name), name
+
+
+def test_email_lookup_functions_are_revoked_from_anon_and_granted_to_logged_in_users_only():
+    sql = readSchema()
+    for name in ("find_user_by_email", "user_emails"):
+        assert re.search(rf"revoke execute on function public\.{name}\([^)]*\)\s+from public, anon", sql), name
+        assert re.search(rf"grant execute on function public\.{name}\([^)]*\)\s+to authenticated", sql), name
+
+
+def test_email_lookup_functions_never_return_a_role():
+    # Roles are private (handoff section 5): only id and email come back.
+    for name in ("find_user_by_email", "user_emails"):
+        returns = re.search(r"returns table \((.*?)\)", publicFunctionSql(name), flags=re.DOTALL).group(1)
+        assert "role" not in returns, name

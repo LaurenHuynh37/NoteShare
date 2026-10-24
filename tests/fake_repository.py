@@ -49,14 +49,19 @@ class FakeRepository:
         return dict(profile) if profile else None
 
     def getProfilesByIds(self, userIds):
-        """The profiles for these user ids (any that don't exist are skipped)."""
-        return [dict(self.profiles[userId]) for userId in userIds if userId in self.profiles]
+        """{"id", "email"} for these user ids (any that don't exist are skipped).
+        No role: the real database function never returns one."""
+        return [self._idAndEmail(self.profiles[userId]) for userId in userIds if userId in self.profiles]
 
     def getProfileByEmail(self, email):
         for profile in self.profiles.values():
             if profile["email"] == email:
-                return dict(profile)
+                return self._idAndEmail(profile)
         return None
+
+    @staticmethod
+    def _idAndEmail(profile):
+        return {"id": profile["id"], "email": profile["email"]}
 
     # ---------- notes ----------
 

@@ -501,3 +501,101 @@ def test_listing_the_shares_of_a_missing_note_gets_not_found():
     repo = makeRepo()
     with pytest.raises(notes.NotFound):
         notes.listShares(makeActor(repo, "alice"), "no-such-note", repo)
+
+
+# ---------- who a note is from, and why the actor can see it ----------
+# Every note handed back carries two extra facts so a front end can sort notes
+# into "mine / passed to me / public" without guessing:
+#   ownerEmail  the owner's email address
+#   access      "owner", "shared", "public" or "admin" -- the FIRST that applies,
+#               so a note that is both shared and public reads as "shared"
+# They describe the actor's access; they grant nothing (permissions.py does).
+
+
+def accessOf(repo, actorName, note):
+    return notes.getNote(makeActor(repo, actorName), note["id"], repo)["access"]
+
+
+def test_access_is_owner_for_the_owner_even_when_the_note_is_public():
+    repo = makeRepo()
+    note = makeAliceNote(repo, isPublic=True)
+    assert accessOf(repo, "alice", note) == "owner"
+
+
+def test_access_is_shared_for_someone_the_note_was_passed_to():
+    repo = makeRepo()
+    note = makeAliceNote(repo)
+    notes.shareNote(makeActor(repo, "alice"), note["id"], "bob@example.com", repo)
+    assert accessOf(repo, "bob", note) == "shared"
+
+
+def test_access_is_shared_not_public_when_a_note_is_both():
+    repo = makeRepo()
+    note = makeAliceNote(repo, isPublic=True)
+    notes.shareNote(makeActor(repo, "alice"), note["id"], "bob@example.com", repo)
+    assert accessOf(repo, "bob", note) == "shared"
+
+
+def test_access_is_public_for_a_stranger_looking_at_a_public_note():
+    repo = makeRepo()
+    note = makeAliceNote(repo, isPublic=True)
+    assert accessOf(repo, "carol", note) == "public"
+
+
+def test_access_is_admin_when_a_super_admin_can_only_see_it_because_of_their_role():
+    repo = makeRepo()
+    note = makeAliceNote(repo)
+    assert accessOf(repo, "dave", note) == "admin"
+
+
+def test_owner_email_is_the_owners_address():
+    repo = makeRepo()
+    note = makeAliceNote(repo, isPublic=True)
+    assert notes.getNote(makeActor(repo, "carol"), note["id"], repo)["ownerEmail"] == "alice@example.com"
+
+
+def test_list_notes_labels_each_note_and_names_its_owner():
+    repo = makeRepo()
+    mine = notes.createNote(makeActor(repo, "bob"), {"title": "Mine"}, repo)
+    shared = makeAliceNote(repo, title="Shared")
+    notes.shareNote(makeActor(repo, "alice"), shared["id"], "bob@example.com", repo)
+    makeAliceNote(repo, title="Public", isPublic=True)
+    makeAliceNote(repo, title="Private")  # bob can't see this one
+    seen = {note["title"]: note for note in notes.listNotes(makeActor(repo, "bob"), repo)}
+    assert {title: note["access"] for title, note in seen.items()} == {
+        "Mine": "owner",
+        "Shared": "shared",
+        "Public": "public",
+    }
+    assert seen["Shared"]["ownerEmail"] == "alice@example.com"
+    assert seen["Mine"]["ownerEmail"] == "bob@example.com"
+
+
+def test_list_notes_looks_up_all_the_owners_in_one_query():
+    # One lookup for the whole list, not one per note.
+    repo = makeRepo()
+    for number in range(3):
+        makeAliceNote(repo, title=f"Note {number}", isPublic=True)
+    calls = []
+    original = repo.getProfilesByIds
+    repo.getProfilesByIds = lambda ids: calls.append(list(ids)) or original(ids)
+    notes.listNotes(makeActor(repo, "carol"), repo)
+    assert len(calls) == 1
+
+
+def test_list_all_notes_labels_a_super_admins_view():
+    repo = makeRepo()
+    makeAliceNote(repo)
+    notes.createNote(makeActor(repo, "dave"), {"title": "Daves"}, repo)
+    seen = {note["title"]: note for note in notes.listAllNotes(makeActor(repo, "dave"), repo)}
+    assert seen["Trip ideas"]["access"] == "admin"
+    assert seen["Trip ideas"]["ownerEmail"] == "alice@example.com"
+    assert seen["Daves"]["access"] == "owner"
+
+
+def test_a_note_just_created_or_updated_is_labelled_as_the_actors_own():
+    repo = makeRepo()
+    note = makeAliceNote(repo)
+    assert (note["access"], note["ownerEmail"]) == ("owner", "alice@example.com")
+    updated = notes.updateNote(makeActor(repo, "alice"), note["id"], {"title": "New"}, repo)
+    assert (updated["access"], updated["ownerEmail"]) == ("owner", "alice@example.com")

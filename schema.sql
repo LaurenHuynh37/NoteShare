@@ -209,3 +209,61 @@ create policy "note_shares: owner shares"
 create policy "note_shares: owner revokes"
   on note_shares for delete to authenticated
   using (private.is_note_owner(note_id));
+
+-- Email lookups ----------------------------------------------------------
+-- The API acts as the signed-in user, and RLS lets a user read only their own
+-- profiles row. Two things still need other people's emails: sharing a note
+-- by email, and showing who a note is from / shared with. These two functions
+-- answer exactly those questions and nothing more. They are security definer
+-- (so they can read profiles) and live in `public` (rpc() can only call that
+-- schema), so the grants below are what keep them safe: logged-in users only,
+-- search_path pinned, and neither ever returns a role.
+
+-- "Which account has this email?" One exact match, or no row.
+create function public.find_user_by_email(lookup_email text)
+returns table (id uuid, email text)
+language sql
+security definer
+stable
+set search_path = ''
+as $$
+  select p.id, p.email
+  from public.profiles p
+  where p.email = lower(trim(lookup_email))
+  limit 1;
+$$;
+
+-- "What are these people's emails?" Only people the caller is connected to:
+-- themselves, the owner of any note they can see (public, or shared with
+-- them), and anyone one of their own notes is shared with. A super-admin may
+-- see everyone.
+create function public.user_emails(user_ids uuid[])
+returns table (id uuid, email text)
+language sql
+security definer
+stable
+set search_path = ''
+as $$
+  select p.id, p.email
+  from public.profiles p
+  where p.id = any(user_ids)
+    and (
+      p.id = (select auth.uid())
+      or private.is_super_admin()
+      or exists (
+        select 1 from public.notes n
+        where n.owner_id = p.id
+          and (n.is_public or private.is_note_shared_with_me(n.id))
+      )
+      or exists (
+        select 1 from public.note_shares s
+        join public.notes n on n.id = s.note_id
+        where s.user_id = p.id and n.owner_id = (select auth.uid())
+      )
+    );
+$$;
+
+revoke execute on function public.find_user_by_email(text) from public, anon;
+grant execute on function public.find_user_by_email(text) to authenticated;
+revoke execute on function public.user_emails(uuid[]) from public, anon;
+grant execute on function public.user_emails(uuid[]) to authenticated;

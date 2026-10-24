@@ -152,6 +152,37 @@ def test_a_real_token_is_accepted(world):
     assert call(world, "GET", "/notes", "alice")[0] == 200
 
 
+def test_me_returns_the_logged_in_user_with_their_role(world):
+    status, me = call(world, "GET", "/me", "dave")
+    assert status == 200
+    assert me == {"id": userId(world, "dave"), "email": world["users"]["dave"]["email"], "role": "superAdmin"}
+    assert call(world, "GET", "/me", "alice")[1]["role"] == "user"
+
+
+def test_notes_say_who_they_are_from_and_why_you_can_see_them(world):
+    # The server runs as each user, who can read only their own profile, so
+    # this proves the user_emails() database function really supplies the
+    # owner's email -- and only for people connected through a note.
+    shared = createNote(world, "alice", title="Shared")
+    publicNote = createNote(world, "alice", title="Public", isPublic=True)
+    createNote(world, "alice", title="Private")
+    share(world, "alice", shared["id"], "bob")
+
+    seenByBob = {n["title"]: n for n in call(world, "GET", "/notes", "bob")[1]["notes"]}
+    assert {title: n["access"] for title, n in seenByBob.items()} == {"Shared": "shared", "Public": "public"}
+    assert all(n["ownerEmail"] == world["users"]["alice"]["email"] for n in seenByBob.values())
+
+    seenByDave = {n["title"]: n["access"] for n in call(world, "GET", "/admin/notes", "dave")[1]["notes"]}
+    assert seenByDave["Private"] == "admin"
+
+    # A guest list still shows emails to the owner, even though the owner
+    # can't read anyone else's profile directly.
+    status, body = call(world, "GET", f"/notes/{shared['id']}/shares", "alice")
+    assert status == 200
+    assert [entry["email"] for entry in body["shares"]] == [world["users"]["bob"]["email"]]
+    assert publicNote["access"] == "owner"
+
+
 # ---------- the sharing story ----------
 
 

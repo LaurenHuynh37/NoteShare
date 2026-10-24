@@ -9,12 +9,15 @@ It is also the only place that knows the database uses snake_case columns
 (owner_id, is_public) -- everything it hands back is camelCase, the
 convention the rest of this repo (and the JSON API) uses.
 
+Every request gets its own repository, signed in as the person making the
+request (see makeRepository). So every query below runs through Row Level
+Security as that user: the database enforces its own rules even if a bug in
+notes.py let a request through. The server never holds the service key.
+
 Credentials come from the .env file at the repo root:
-    Supabase_URL           your project URL
-    Supabase_Service_Key   the service_role / secret key -- NOT the anon key.
-                           It bypasses Row Level Security, so it must stay
-                           on the server. Never commit it and never send it
-                           to a browser.
+    Supabase_URL        your project URL
+    Supabase_Anon_Key   the public / publishable key. Safe to hold because it
+                        grants nothing on its own; the user's token does.
 """
 
 import os
@@ -75,21 +78,27 @@ class SupabaseRepository:
         return response.user.id if response and response.user else None
 
     def getProfilesByIds(self, userIds):
-        """The profiles for these user ids, fetched in ONE query rather than
-        one per user. Malformed ids are dropped -- Postgres raises on a
-        non-UUID, and one couldn't match a real profile anyway."""
+        """The {"id", "email"} of these users, fetched in ONE query rather
+        than one per user. Malformed ids are dropped -- Postgres raises on a
+        non-UUID, and one couldn't match a real profile anyway.
+
+        Row Level Security lets a user read only their own profile, so this
+        goes through the user_emails() database function, which also limits
+        the answer to people the caller is connected to through a note."""
         validIds = [userId for userId in userIds if isUuid(userId)]
         if not validIds:
             return []
-        response = self.client.table("profiles").select("*").in_("id", validIds).execute()
-        return [{"id": row["id"], "email": row["email"], "role": row["role"]} for row in response.data]
+        response = self.client.rpc("user_emails", {"user_ids": validIds}).execute()
+        return [{"id": row["id"], "email": row["email"]} for row in response.data]
 
     def getProfileByEmail(self, email):
-        response = self.client.table("profiles").select("*").eq("email", email).execute()
+        """The {"id", "email"} of the account with this email, or None.
+        Goes through find_user_by_email(), which never reveals a role."""
+        response = self.client.rpc("find_user_by_email", {"lookup_email": email}).execute()
         if not response.data:
             return None
         row = response.data[0]
-        return {"id": row["id"], "email": row["email"], "role": row["role"]}
+        return {"id": row["id"], "email": row["email"]}
 
     def getProfile(self, userId):
         """A profile by user id. auth.py uses this to load a logged-in
@@ -158,14 +167,18 @@ class SupabaseRepository:
             self.client.table("note_shares").delete().eq("note_id", noteId).eq("user_id", userId).execute()
 
 
-def makeRepository():
-    """Build the real repository from the credentials in .env."""
+def makeRepository(token):
+    """Build a repository that acts as the person who owns this login token.
+
+    The client starts with only the public anon key, then the user's token is
+    attached, so Postgres sees every query as that user and applies the Row
+    Level Security policies. (The service key would skip them -- that is
+    exactly why this server no longer uses it.)"""
     load_dotenv()  # searches upward from this file, so the repo-root .env is found
     url = os.environ.get("Supabase_URL")
-    serviceKey = os.environ.get("Supabase_Service_Key")
-    if not url or not serviceKey:
-        raise RuntimeError(
-            "Add Supabase_URL and Supabase_Service_Key to the .env file "
-            "(the service key, not the anon key)."
-        )
-    return SupabaseRepository(create_client(url, serviceKey))
+    anonKey = os.environ.get("Supabase_Anon_Key")
+    if not url or not anonKey:
+        raise RuntimeError("Add Supabase_URL and Supabase_Anon_Key to the .env file.")
+    client = create_client(url, anonKey)
+    client.postgrest.auth(token)
+    return SupabaseRepository(client)
