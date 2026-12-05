@@ -17,7 +17,7 @@ Supabase provides the database and logins. A React front end lives in `web/`
 | Database + auth | Supabase (Postgres + Supabase Auth) |
 | Tests | 219 total: 167 offline, 42 live database-policy tests, 10 live end-to-end tests. All pass. The front end has no automated tests; it was checked by hand. |
 | Branch | `noteshare-backend` (pushed, **not yet merged into `main`**) |
-| Location | `Mini-Projects/NoteShare/` |
+| Location | its own repo (moved out of `Python-Tutoring/Mini-Projects/NoteShare/`, history kept) |
 
 **CORS:** the API still sends no CORS headers. The front end avoids the problem in
 development with a Vite proxy; a deployment would need CORS or a same-origin
@@ -39,7 +39,6 @@ setup (section 7).
 ## 3. Set up and run
 
 ```
-cd Mini-Projects/NoteShare
 pip3 install -r requirements.txt     # pytest, flask, supabase, python-dotenv (unpinned)
 pytest                               # offline, no network, no .env needed
 python3 app.py                       # API on http://127.0.0.1:5001
@@ -490,14 +489,13 @@ live tests (below) to confirm.
 
 Roughly in the order I would do them.
 
-1. **CORS for deployment** (development uses the Vite proxy; section 7).
+1. ~~CORS for deployment~~ done: `server.py` serves site and API from one origin.
 2. ~~No `GET /me`~~ done. ~~The notes list lacks context~~ done (`ownerEmail`, `access`).
 3. **Front-end tests.** The site was checked by hand, with no automated tests.
 4. **No pagination** on `GET /notes` or `/admin/notes`. `listNotes` loads every
    note and filters in Python so `canView` stays the single source of truth.
    Fine for a learning project; at scale, push the rule into a SQL query.
-5. **Production serving.** Run behind a real WSGI server (for example
-   gunicorn), not `app.run`. Nothing is deployed anywhere yet.
+5. ~~Production serving~~ done: gunicorn + `server.py`, deployed on Render via `render.yaml` (README, "Deploying").
 6. **Consistent JSON errors.** Make unknown URLs, wrong methods and unexpected
    500s return the same `{"error": {...}}` shape instead of HTML.
 7. **No rate limiting.** The unregistered-email `400` on sharing lets any
@@ -539,8 +537,6 @@ Roughly in the order I would do them.
   Supabase-installed function, `public.rls_auto_enable()` (an event trigger that
   auto-enables RLS on new tables). None of these affect NoteShare; the advisor
   reports nothing outstanding for its tables.
-- **Unrelated untracked folder:** `Mini-Projects/EventRSVP/` is not part of this
-  project and was deliberately left out of every commit.
 
 ## 12. Where things came from
 

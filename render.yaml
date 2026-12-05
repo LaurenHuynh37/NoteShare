@@ -1,0 +1,21 @@
+# Render "Blueprint": tells Render how to build and run NoteShare.
+# One web service runs both the API and the site (see server.py).
+services:
+  - type: web
+    name: noteshare
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt && cd web && npm ci && npm run build
+    startCommand: gunicorn server:application
+    healthCheckPath: /
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.13.1"
+      - key: NODE_VERSION
+        value: "22"
+      # Only the two PUBLIC Supabase values. Never add the service key here.
+      # "sync: false" means Render asks you to type them in once.
+      - key: Supabase_URL
+        sync: false
+      - key: Supabase_Anon_Key
+        sync: false

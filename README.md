@@ -8,8 +8,7 @@ end in `web/` (see "The front end" below).
 The rules for who may see or change a note (`permissions.py`) are two tiny
 pure functions with no database and no Flask. `notes.py` enforces them,
 `repository.py` is the only file that talks to Supabase, and `app.py` is a
-thin Flask layer on top -- the same split Wordle uses between `wordle.py`,
-`game.py` and `app.py`.
+thin Flask layer on top.
 
 ```
 app.py          HTTP routes, JSON in/out, status codes
@@ -208,8 +207,7 @@ with codes `UNAUTHORIZED` (401), `BAD_REQUEST` (400), `PERMISSION_DENIED`
 
 ## The front end
 
-`web/` is a React + TypeScript app (Vite, plain CSS) in the same shape as the
-other mini-projects. Notes look like folded notebook paper, and the handwritten
+`web/` is a React + TypeScript app (Vite, plain CSS) . Notes look like folded notebook paper, and the handwritten
 line on each one ("From alice@...", "To: bob@...") shows who can read it.
 
 ```
@@ -222,6 +220,29 @@ It reads `Supabase_URL` and `Supabase_Anon_Key` from the repo-root `.env`
 there is no CORS to configure in development. `GET /me` returns the logged-in
 user, and every note carries `ownerEmail` and `access`
 (`owner` / `shared` / `public` / `admin`) so the site can sort notes into tabs.
+
+## Deploying (Render)
+
+In production one process serves both the site and the API from one address,
+so there is still no CORS: `server.py` sends `/api/...` to `app.py` (with the
+`/api` stripped, like the Vite proxy) and everything else to the built site in
+`web/dist`. Try it locally:
+
+```
+cd web && npm run build && cd ..
+gunicorn server:application        # http://127.0.0.1:8000
+```
+
+`render.yaml` describes the Render service. To deploy:
+
+1. In Render, choose **New > Blueprint** and pick this GitHub repo.
+2. When asked, enter `Supabase_URL` and `Supabase_Anon_Key` (the two public
+   values only -- never the service key).
+3. In Supabase, **Authentication > URL Configuration**, set the Site URL to
+   the `https://<name>.onrender.com` address so sign-up emails link back to it.
+
+Every push to `main` redeploys. The free plan sleeps when idle, so the first
+visit after a while takes up to a minute.
 
 ## Not built yet
 
