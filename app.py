@@ -31,12 +31,16 @@ log = logging.getLogger("noteshare.api")
 
 
 def configureLogging():
-    """Send noteshare.* logs to stderr. Level comes from LOG_LEVEL (default
-    INFO). Called only when running for real, so importing app.py (as the
-    tests do) doesn't touch the root logger. gunicorn's own handlers are
-    left alone."""
+    """Send logs to stderr. Level comes from LOG_LEVEL (default INFO).
+    Called only when running for real (python app.py, or importing
+    server.py), so importing app.py, as the tests do, doesn't touch the
+    root logger."""
+    # An unrecognised LOG_LEVEL falls back to INFO instead of crashing startup.
+    level = getattr(logging, os.environ.get("LOG_LEVEL", "INFO").upper(), None)
+    if not isinstance(level, int):
+        level = logging.INFO
     logging.basicConfig(
-        level=os.environ.get("LOG_LEVEL", "INFO").upper(),
+        level=level,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
 
@@ -54,7 +58,7 @@ def logRequest(response):
     elapsedMs = (time.perf_counter() - g.get("startedAt", time.perf_counter())) * 1000
     actor = g.get("actor")
     log.info(
-        "%s %s -> %s (%.0f ms) user=%s",
+        "%s %r -> %s (%.0f ms) user=%s",
         request.method,
         request.path,
         response.status_code,
@@ -86,7 +90,6 @@ NOTE_ERROR_RESPONSES = {
 
 @app.errorhandler(ApiError)
 def handleApiError(error):
-    log.warning("%s %s: %s", request.method, request.path, error.code)
     return jsonify({"error": {"code": error.code, "message": error.message}}), error.status
 
 
@@ -96,14 +99,13 @@ def handleUnexpected(error):
     client a generic 500 that reveals nothing."""
     if isinstance(error, HTTPException):
         return error
-    log.exception("Unhandled error on %s %s", request.method, request.path)
+    log.exception("Unhandled error on %s %r", request.method, request.path)
     return jsonify({"error": {"code": "INTERNAL", "message": "Something went wrong."}}), 500
 
 
 @app.errorhandler(notes.NoteError)
 def handleNoteError(error):
     code, status = NOTE_ERROR_RESPONSES[type(error)]
-    log.info("%s %s: %s", request.method, request.path, code)
     return jsonify({"error": {"code": code, "message": str(error)}}), status
 
 
@@ -126,7 +128,7 @@ def requireActor():
         repo = getRepo(token)
         actor = auth.resolveActor(token, repo)
     if actor is None:
-        log.warning("Rejected unauthenticated request: %s %s", request.method, request.path)
+        log.warning("Rejected unauthenticated request: %s %r", request.method, request.path)
         raise ApiError("UNAUTHORIZED", "Log in to continue.", 401)
     g.actor = actor
     return actor, repo

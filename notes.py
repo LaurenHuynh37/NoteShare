@@ -123,7 +123,7 @@ def loadViewableNote(actor, noteId, repo):
     """Return the note, or raise NotFound if it's missing OR hidden from actor."""
     note = repo.getNote(noteId)
     if note is None or not canView(actor, note, repo.getShares(noteId)):
-        log.info("note not visible: id=%s user=%s", noteId, actor["id"])
+        log.info("note not visible: id=%r user=%s", noteId, actor["id"])
         raise NotFound("Note not found.")
     return note
 
@@ -280,7 +280,7 @@ def unshareNote(actor, noteId, userId, repo):
     """Revoke a user's view access. Harmless if they never had it."""
     loadEditableNote(actor, noteId, repo)
     repo.removeShare(noteId, userId)
-    log.info("note unshared: id=%s by user=%s from user=%s", noteId, actor["id"], userId)
+    log.info("note unshare requested: id=%s by user=%s for user=%r", noteId, actor["id"], userId)
 
 
 # ---------- super-admin ----------

@@ -255,5 +255,6 @@ The API logs to stderr under the `noteshare.*` loggers: one line per request
 (method, path, status, duration, user id), a line for each note create, update,
 delete, share and unshare, warnings for rejected logins and denied edits, and a
 full traceback for unexpected errors (the client only sees a generic 500).
-Set `LOG_LEVEL` (default `INFO`) to change the verbosity. Tokens, query strings
-and note contents are never logged.
+Set `LOG_LEVEL` (default `INFO`) to change the verbosity. The app itself never
+logs tokens, query strings or note contents; client-supplied values are logged
+escaped. A traceback from a failing dependency is logged as-is.
