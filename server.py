@@ -23,6 +23,9 @@ from werkzeug.middleware.dispatcher import DispatcherMiddleware
 
 import app as api
 
+# Under gunicorn there is no __main__, so set logging up here.
+api.configureLogging()
+
 SITE_DIR = Path(__file__).parent / "web" / "dist"
 
 site = Flask(__name__, static_folder=None)

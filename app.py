@@ -12,7 +12,12 @@ will do the logging in; this backend only checks tokens.
 Run:  python3 app.py        -> API on http://127.0.0.1:5001
 """
 
-from flask import Flask, jsonify, request
+import logging
+import os
+import time
+
+from flask import Flask, g, jsonify, request
+from werkzeug.exceptions import HTTPException
 
 import auth
 import notes
@@ -21,6 +26,42 @@ import repository
 PORT = 5001  # 5000 is taken by macOS's AirPlay Receiver, and by the other mini-projects
 
 app = Flask(__name__)
+
+log = logging.getLogger("noteshare.api")
+
+
+def configureLogging():
+    """Send noteshare.* logs to stderr. Level comes from LOG_LEVEL (default
+    INFO). Called only when running for real, so importing app.py (as the
+    tests do) doesn't touch the root logger. gunicorn's own handlers are
+    left alone."""
+    logging.basicConfig(
+        level=os.environ.get("LOG_LEVEL", "INFO").upper(),
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+
+
+@app.before_request
+def startTimer():
+    g.startedAt = time.perf_counter()
+
+
+@app.after_request
+def logRequest(response):
+    """One line per request: method, path, status, time, and who asked.
+    Only the path is logged -- never the query string, headers (which carry
+    the login token) or the body (which is note content)."""
+    elapsedMs = (time.perf_counter() - g.get("startedAt", time.perf_counter())) * 1000
+    actor = g.get("actor")
+    log.info(
+        "%s %s -> %s (%.0f ms) user=%s",
+        request.method,
+        request.path,
+        response.status_code,
+        elapsedMs,
+        actor["id"] if actor else "-",
+    )
+    return response
 
 
 class ApiError(Exception):
@@ -45,12 +86,24 @@ NOTE_ERROR_RESPONSES = {
 
 @app.errorhandler(ApiError)
 def handleApiError(error):
+    log.warning("%s %s: %s", request.method, request.path, error.code)
     return jsonify({"error": {"code": error.code, "message": error.message}}), error.status
+
+
+@app.errorhandler(Exception)
+def handleUnexpected(error):
+    """Anything unplanned: log the full traceback server-side, and give the
+    client a generic 500 that reveals nothing."""
+    if isinstance(error, HTTPException):
+        return error
+    log.exception("Unhandled error on %s %s", request.method, request.path)
+    return jsonify({"error": {"code": "INTERNAL", "message": "Something went wrong."}}), 500
 
 
 @app.errorhandler(notes.NoteError)
 def handleNoteError(error):
     code, status = NOTE_ERROR_RESPONSES[type(error)]
+    log.info("%s %s: %s", request.method, request.path, code)
     return jsonify({"error": {"code": code, "message": str(error)}}), status
 
 
@@ -73,7 +126,9 @@ def requireActor():
         repo = getRepo(token)
         actor = auth.resolveActor(token, repo)
     if actor is None:
+        log.warning("Rejected unauthenticated request: %s %s", request.method, request.path)
         raise ApiError("UNAUTHORIZED", "Log in to continue.", 401)
+    g.actor = actor
     return actor, repo
 
 
@@ -145,6 +200,7 @@ def getAllNotes():
 
 
 if __name__ == "__main__":
+    configureLogging()
     # debug is off (unlike the other mini-projects): this process handles every
     # user's login token, and Flask's debugger can run code in the browser.
     app.run(host="127.0.0.1", port=PORT, debug=False)

@@ -24,9 +24,12 @@ produced "not found", anyone could tell which ids are real. PermissionDenied
 is only safe to reveal once the actor has already been allowed to see the note.
 """
 
+import logging
 from urllib.parse import urlparse
 
 from permissions import canEdit, canView, canViewShares
+
+log = logging.getLogger("noteshare.notes")
 
 MAX_TITLE_LENGTH = 200
 MAX_BODY_LENGTH = 10000
@@ -120,6 +123,7 @@ def loadViewableNote(actor, noteId, repo):
     """Return the note, or raise NotFound if it's missing OR hidden from actor."""
     note = repo.getNote(noteId)
     if note is None or not canView(actor, note, repo.getShares(noteId)):
+        log.info("note not visible: id=%s user=%s", noteId, actor["id"])
         raise NotFound("Note not found.")
     return note
 
@@ -130,6 +134,7 @@ def loadEditableNote(actor, noteId, repo):
     The order matters: hide first, deny second. See the module docstring."""
     note = loadViewableNote(actor, noteId, repo)
     if not canEdit(actor, note):
+        log.warning("edit denied: note=%s user=%s", note["id"], actor["id"])
         raise PermissionDenied("Only the owner can do that.")
     return note
 
@@ -185,7 +190,9 @@ def createNote(actor, fields, repo):
     cleaned = cleanFields(fields, requireTitle=True)
     # The owner is always the logged-in actor -- never something the client sent.
     newNote = {"body": "", "url": None, "isPublic": False, **cleaned}
-    return ownNote(actor, repo.createNote(actor["id"], newNote))
+    created = repo.createNote(actor["id"], newNote)
+    log.info("note created: id=%s by user=%s", created["id"], actor["id"])
+    return ownNote(actor, created)
 
 
 def getNote(actor, noteId, repo):
@@ -216,12 +223,15 @@ def updateNote(actor, noteId, fields, repo):
     cleaned = cleanFields(fields, requireTitle=False)
     if not cleaned:
         raise BadRequest("Nothing to update.")
-    return ownNote(actor, repo.updateNote(noteId, cleaned))
+    updated = repo.updateNote(noteId, cleaned)
+    log.info("note updated: id=%s by user=%s fields=%s", noteId, actor["id"], sorted(cleaned))
+    return ownNote(actor, updated)
 
 
 def deleteNote(actor, noteId, repo):
     loadEditableNote(actor, noteId, repo)
     repo.deleteNote(noteId)
+    log.info("note deleted: id=%s by user=%s", noteId, actor["id"])
 
 
 # ---------- sharing ----------
@@ -245,6 +255,7 @@ def shareNote(actor, noteId, email, repo):
         raise BadRequest("You already own this note.")
 
     repo.addShare(noteId, profile["id"])
+    log.info("note shared: id=%s by user=%s with user=%s", noteId, actor["id"], profile["id"])
     return {"noteId": noteId, "userId": profile["id"], "email": profile["email"]}
 
 
@@ -269,6 +280,7 @@ def unshareNote(actor, noteId, userId, repo):
     """Revoke a user's view access. Harmless if they never had it."""
     loadEditableNote(actor, noteId, repo)
     repo.removeShare(noteId, userId)
+    log.info("note unshared: id=%s by user=%s from user=%s", noteId, actor["id"], userId)
 
 
 # ---------- super-admin ----------
